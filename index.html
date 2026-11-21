@@ -57,6 +57,62 @@
     precarga.href = 'estilos/' + elegido + '/estilo.js';
     document.head.appendChild(precarga);
     var reducido = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Un estilo pesado puede pedir en el registro que sus recursos grandes se bajen ya, junto con su
+    // guion, y no hasta que este se ejecute. No se piden con datos limitados, red 2G, movimiento
+    // reducido, sin lo que el estilo requiere, o si en esta sesión ya se quedó en su versión fija.
+    var pesado = (registro.filter(function (e) { return e.id === elegido; })[0] || {}).precargar;
+    var conexion = navigator.connection || {};
+    if (pesado && !reducido && !conexion.saveData && !/2g$/.test(conexion.effectiveType || '')
+      && leer('sessionStorage', 'sin-precarga:' + elegido) !== '1'
+      && (!pesado.requiere || pesado.requiere in window)
+      && !(pesado.omitirSi && new RegExp(pesado.omitirSi).test(window.location.search))) {
+      // El estilo busca aquí cada recurso por su dirección completa para no volver a pedirlo: un
+      // módulo trae `listo` (true si llegó); un archivo, `respuesta` (la de fetch, o null si no hubo
+      // red) y `cancelar`, para cortar la descarga si el estilo se quita antes de usarlo.
+      var hechas = window.PrecargasEstilo = window.PrecargasEstilo || {};
+      // `media` elige el recurso según la pantalla; `cumple: false` lo pide cuando no coincide. De un
+      // mismo `grupo` se pide solo el último que coincide, como decide la hoja de estilo.
+      var elegidos = pesado.recursos.filter(function (r) {
+        var cumple = !r.media || !!(window.matchMedia && window.matchMedia(r.media).matches);
+        return cumple === (r.cumple !== false);
+      });
+      elegidos = elegidos.filter(function (r, i) {
+        return !r.grupo || !elegidos.slice(i + 1).some(function (otro) { return otro.grupo === r.grupo; });
+      });
+      // Se piden en el orden del registro y con la prioridad que trae cada uno (`prioridad`).
+      elegidos.forEach(function (r) {
+        var enlace = document.createElement('link');
+        enlace.href = 'estilos/' + elegido + '/' + r.ruta;
+        if (r.prioridad) enlace.fetchPriority = r.prioridad;
+        if (r.archivo) {
+          if (!window.fetch || !window.AbortController) return;
+          var corte = new AbortController();
+          hechas[enlace.href] = {
+            respuesta: fetch(enlace.href, { signal: corte.signal, priority: r.prioridad || 'auto' })
+              .then(null, function () { return null; }),
+            cancelar: function () { corte.abort(); },
+          };
+          return;
+        }
+        if (r.imagen || r.fuente) {
+          // Una imagen o una fuente que la hoja de estilo usará: solo se adelanta (la hoja la toma de esta
+          // descarga; las fuentes se piden siempre con crossorigin).
+          enlace.rel = 'preload';
+          enlace.as = r.imagen ? 'image' : 'font';
+          if (r.fuente) { enlace.type = 'font/woff2'; enlace.crossOrigin = 'anonymous'; }
+          document.head.appendChild(enlace);
+          return;
+        }
+        enlace.rel = 'modulepreload';
+        hechas[enlace.href] = {
+          listo: new Promise(function (listo) {
+            enlace.onload = function () { listo(true); };
+            enlace.onerror = function () { listo(false); };
+          }),
+        };
+        document.head.appendChild(enlace);
+      });
+    }
     // Sin almacenamiento no se puede recordar la visita: mejor no repetir la entrada completa
     // en cada recarga, y la página queda lista enseguida.
     var visto;

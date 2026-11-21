@@ -1,5 +1,21 @@
 # Cambios
 
+## 1.4.0 · noviembre de 2026
+
+- Estanque: la portada con el koi llega antes, sobre todo en teléfono. La página pide la escena y el koi en
+  cuanto abre, junto con el estilo, en lugar de esperar a que este arranque. El paisaje y la letra se piden
+  primero, y la escena se arma cuando el panel de la portada ya terminó de entrar.
+- Estanque: preparar los reflejos del agua y del koi se hace en pedazos más cortos, así que la página
+  responde mejor mientras carga.
+- Estanque: la calidad se elige al abrir según el equipo (pantalla, memoria, procesador y tarjeta gráfica)
+  y se ajusta sola si la escena no va fluida. Si ni en la calidad más baja se mueve bien, queda la imagen
+  fija del estanque y así se queda durante la visita.
+- Estanque: con ahorro de datos o red 2G no se descarga la escena; se ve la imagen fija.
+- Estanque: si el estilo se cambia mientras el koi baja, esa descarga se corta.
+- Queda pendiente: en teléfono se descargan unos 700 KB antes de que aparezca el koi; la meta era 500. El
+  texto de la portada termina de aparecer alrededor de una décima de segundo más tarde que antes. Y si se
+  desplaza la página justo cuando aparece el paisaje, puede tardar unas décimas de segundo en moverse.
+
 ## 1.3.10 · noviembre de 2026
 
 - Proyectos: entra Cotejo, un asistente de cuentas por pagar con búsqueda en contratos y facturas CFDI, justo

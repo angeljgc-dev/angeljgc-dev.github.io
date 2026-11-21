@@ -6,8 +6,12 @@
 // en contacto.
 //
 // La escena es un módulo aparte (recursos/escena.min.js, con su modelo recursos/koi.glb) que se
-// pide después de que la página terminó de cargar, y solo si hay una GPU que la sostenga. Sin ella,
-// o con movimiento reducido, queda el fondo pastel de la hoja, fijo, y no se descarga nada más.
+// pide en cuanto se monta el estilo, junto con el koi, y solo si el equipo la sostiene. Su calidad
+// (alto, medio, bajo) se elige al arrancar con las señales del equipo y la ajusta en vivo un
+// gobernador; si ni el nivel bajo se sostiene, queda el paisaje. Sin GPU, con ahorro de datos o red
+// 2G, o con movimiento reducido, queda el fondo pastel de la hoja, fijo, y no se descarga nada más.
+// ?calidad=alto|medio|bajo|fija fuerza el nivel; ?diag=1 muestra el panel de diagnóstico (con
+// &carga=<ms>, además, cada cuadro tarda esos milisegundos más: para probar el paso a la imagen fija).
 // El contenido no se toca: lo agregado lleva data-estanque y aria-hidden.
 
 const RECURSOS = new URL('./recursos/', import.meta.url);
@@ -27,23 +31,129 @@ export function esMovil(ventana = window) {
   return !!ventana.matchMedia && ventana.matchMedia(CONSULTA_MOVIL).matches;
 }
 
-// Una prueba barata antes de pedir megas: WebGL 2 sin el aviso de "rendimiento muy bajo" (el
-// navegador lo da cuando dibujaría por software). El contexto de prueba se suelta enseguida.
-function hayGpu(doc) {
-  const c = doc.createElement('canvas');
+// El lienzo de la escena y su contexto WebGL 2, creados una sola vez: sirven para saber si hay una GPU
+// que la sostenga (sin el aviso de "rendimiento muy bajo", que el navegador da cuando dibujaría por
+// software) y qué tarjeta es, y después la escena dibuja en ellos. Los atributos son los que la escena
+// pediría por su cuenta.
+const ATRIBUTOS_GL = {
+  alpha: true, depth: true, stencil: false, antialias: false, premultipliedAlpha: true,
+  preserveDrawingBuffer: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true,
+};
+function crearContexto(doc) {
+  const lienzo = doc.createElement('canvas');
   let gl = null;
   try {
-    gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+    gl = lienzo.getContext('webgl2', ATRIBUTOS_GL);
   } catch (e) {
     // Algunos navegadores lanzan en lugar de devolver null: es la misma respuesta.
-    return false;
+    gl = null;
   }
-  if (!gl) return false;
-  const perder = gl.getExtension('WEBGL_lose_context');
+  return gl ? { lienzo, gl } : null;
+}
+function soltarContexto(contexto) {
+  if (!contexto) return;
+  const perder = contexto.gl.isContextLost() ? null : contexto.gl.getExtension('WEBGL_lose_context');
   if (perder) perder.loseContext();
-  c.width = 0;
-  c.height = 0;
-  return true;
+  contexto.lienzo.width = 0;
+  contexto.lienzo.height = 0;
+  contexto.lienzo.remove();
+}
+// El nombre de la tarjeta gráfica. Chrome da un nombre genérico en RENDERER y el real en la extensión;
+// Firefox y Safari dan uno resumido en RENDERER. Si no hay forma de saberlo, undefined (no se castiga).
+function nombreGpu(gl) {
+  const generico = (n) => typeof n !== 'string' || !n || /^webkit webgl$/i.test(n);
+  const nombre = gl.getParameter(gl.RENDERER);
+  if (!generico(nombre)) return nombre;
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const real = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null;
+  return generico(real) ? undefined : real;
+}
+
+// ---------- el nivel de calidad con que arranca la escena ----------
+// alto: computadora con densidad hasta 1.5 y todos los efectos; medio: densidad 1 (en teléfono es su
+// mejor nivel); bajo: densidad 0.75, solo tono y viñeta; fija: el paisaje, sin descargar la escena.
+export const NIVELES = ['alto', 'medio', 'bajo', 'fija'];
+const RED_LENTA = ['slow-2g', '2g'];
+const GPU_SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+// Tarjetas de teléfono de hace años (Mali T y 400, Adreno 500 o anteriores, PowerVR SGX y G6xxx).
+const GPU_TELEFONO_DEBIL = /mali-(t|4|3)\d*|adreno\D*[1-5]\d\d\b|powervr sgx|powervr rogue g6/i;
+// Gráficos integrados de Intel de antes de 2015 (HD 2000 a 5xxx) y los GMA.
+const GPU_COMPUTADORA_DEBIL = /hd graphics [2-5]\d{3}\b|\bgma\b/i;
+// Pixeles por cuadro a partir de los cuales una computadora arranca en medio.
+const PIXELES_ALTO = 6e6;
+
+// Decide con las señales del equipo, antes de pedir nada. Las que el navegador no da (memoria y
+// núcleos en Safari y Firefox, la tarjeta si la oculta) no cuentan en contra.
+export function nivelInicial(s) {
+  if (s.ahorro) return { nivel: 'fija', causa: 'ahorro de datos activado' };
+  if (s.red && RED_LENTA.includes(s.red)) return { nivel: 'fija', causa: `red ${s.red}` };
+  if (s.gpu === null) return { nivel: 'fija', causa: 'sin WebGL 2 con aceleración' };
+  if (s.gpu && GPU_SOFTWARE.test(s.gpu)) return { nivel: 'fija', causa: `gráficos por software: ${s.gpu}` };
+  const mem = typeof s.memoria === 'number' ? s.memoria : null;
+  const nuc = typeof s.nucleos === 'number' ? s.nucleos : null;
+  if (s.movil) {
+    if (mem !== null && mem <= 2) return { nivel: 'bajo', causa: `teléfono con ${mem} GB de memoria` };
+    if (nuc !== null && nuc < 4) return { nivel: 'bajo', causa: `teléfono con ${nuc} núcleos` };
+    if (s.gpu && GPU_TELEFONO_DEBIL.test(s.gpu)) return { nivel: 'bajo', causa: `tarjeta modesta: ${s.gpu}` };
+    return { nivel: 'medio', causa: 'teléfono o tableta, su mejor nivel' };
+  }
+  if (mem !== null && mem <= 2) return { nivel: 'bajo', causa: `computadora con ${mem} GB de memoria` };
+  if (s.gpu && GPU_COMPUTADORA_DEBIL.test(s.gpu)) return { nivel: 'bajo', causa: `tarjeta modesta: ${s.gpu}` };
+  if (mem !== null && mem <= 4) return { nivel: 'medio', causa: `computadora con ${mem} GB de memoria` };
+  if (nuc !== null && nuc <= 4) return { nivel: 'medio', causa: `computadora con ${nuc} núcleos` };
+  const pixeles = s.ancho * s.alto * Math.min(s.densidad || 1, 1.5) ** 2;
+  if (pixeles > PIXELES_ALTO) return { nivel: 'medio', causa: `${(pixeles / 1e6).toFixed(1)} millones de pixeles por cuadro` };
+  return { nivel: 'alto', causa: `computadora${mem !== null ? ` con ${mem} GB` : ''}${nuc !== null ? ` y ${nuc} núcleos` : ''}` };
+}
+
+// Las señales de este navegador. `gl` es el contexto de prueba (null si no se pudo crear).
+export function leerSenales(ventana, gl) {
+  const nav = ventana.navigator || {};
+  const red = nav.connection || null;
+  return {
+    movil: esMovil(ventana),
+    ancho: ventana.innerWidth,
+    alto: ventana.innerHeight,
+    densidad: ventana.devicePixelRatio || 1,
+    memoria: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : undefined,
+    nucleos: typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : undefined,
+    gpu: gl ? nombreGpu(gl) : null,
+    ahorro: !!(red && red.saveData),
+    red: red && typeof red.effectiveType === 'string' ? red.effectiveType : undefined,
+  };
+}
+
+// El panel de diagnóstico (?diag=1). Va anclado arriba, bajo la cabecera: al crecer su texto no se
+// mueve su borde (anclado abajo, cada renglón nuevo contaba como un salto de maquetación).
+const ESTILO_PANEL = 'position:fixed;left:8px;top:64px;z-index:60;max-width:calc(100% - 16px);'
+  + 'padding:6px 8px;border-radius:8px;background:rgba(20,10,28,.82);color:#fff;'
+  + 'font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:none';
+// La escena tiene este tiempo con la pestaña a la vista, desde que se monta el estilo, para verse viva;
+// si no, queda el paisaje.
+const TOPE_VIVA = 20000;
+// Lo que dura el fundido del lienzo al pasar a la imagen fija (la transición de la hoja es de 600 ms).
+const FUNDIDO = 700;
+
+// Si en esta sesión la escena ya terminó en la imagen fija (el equipo no la sostuvo), no se vuelve a
+// pedir hasta cerrar la pestaña.
+const CLAVE_FIJA = 'estanque:fija';
+const CLAVE_SIN_PRECARGA = 'sin-precarga:estanque';
+function recordarFija(ventana, causa) {
+  try {
+    ventana.sessionStorage.setItem(CLAVE_FIJA, causa);
+    // La página tampoco adelanta la descarga de la escena (registro.js, precargas) en esta sesión.
+    ventana.sessionStorage.setItem(CLAVE_SIN_PRECARGA, '1');
+  } catch (e) {
+    // Sin almacenamiento (modo privado estricto): la próxima visita lo vuelve a intentar.
+    console.warn('El estanque no pudo recordar la imagen fija:', e && e.message ? e.message : e);
+  }
+}
+function fijaRecordada(ventana) {
+  try {
+    return ventana.sessionStorage.getItem(CLAVE_FIJA);
+  } catch (e) {
+    return null;
+  }
 }
 
 // La zona de la primera pantalla que no tapa la página: donde la escena encuadra al koi. Se mide
@@ -172,6 +282,8 @@ export default {
   async montar(ctx = {}) {
     const doc = ctx.raiz && ctx.raiz.documentElement ? ctx.raiz : document;
     const ventana = doc.defaultView || window;
+    // Desde aquí se mide cuánto tarda en pedirse la escena.
+    if (ventana.performance && ventana.performance.mark) ventana.performance.mark('estanque:montar');
     const raiz = doc.documentElement;
     const reducido = typeof ctx.reducido === 'boolean'
       ? ctx.reducido
@@ -194,21 +306,97 @@ export default {
       return n;
     }
 
-    // La entrada del panel de la portada dura menos de medio segundo; después se quita la marca
-    // para que nada quede a medio camino.
+    // La entrada del panel de la portada dura menos de medio segundo; cuando termina su última pieza se
+    // quita la marca, para que nada quede a medio camino. `entradaLista` avisa ese momento (sin
+    // animaciones, como con movimiento reducido, ya llegó).
+    let entradaLista = Promise.resolve();
     if (raiz.classList.contains('entrada-completa') || raiz.classList.contains('entrada-corta')) {
-      const fin = ventana.setTimeout(() => raiz.classList.remove('entrada-completa', 'entrada-corta'), 700);
-      limpiezas.push(() => ventana.clearTimeout(fin));
+      const reja = doc.querySelector('.inicio-reja');
+      const piezas = reja && reja.getAnimations ? reja.getAnimations({ subtree: true }) : [];
+      // Una animación cancelada (el estilo se quitó, la marca cambió) también cuenta como terminada.
+      entradaLista = Promise.all(piezas.map((a) => a.finished.then(null, () => null))).then(() => {
+        if (vivo) raiz.classList.remove('entrada-completa', 'entrada-corta');
+      });
     }
 
-    // Con movimiento reducido no hay escena ni oyentes: el fondo pastel de la hoja queda fijo.
-    if (reducido || !hayGpu(doc)) {
+    function soloLimpiar() {
       return function desmontar() {
         vivo = false;
         for (let i = limpiezas.length - 1; i >= 0; i--) limpiezas[i]();
         limpiezas.length = 0;
       };
     }
+    // Con movimiento reducido no hay escena ni oyentes: el fondo pastel de la hoja queda fijo.
+    if (reducido) return soloLimpiar();
+
+    // El nivel de calidad: ?calidad= lo fuerza (y apaga el gobernador); si en esta sesión la escena ya
+    // terminó en la imagen fija, se queda así; si no, lo deciden las señales del equipo.
+    const consulta = new URLSearchParams(ventana.location.search);
+    const DIAG = consulta.get('diag') === '1';
+    const forzada = NIVELES.includes(consulta.get('calidad')) ? consulta.get('calidad') : null;
+    const recordada = forzada ? null : fijaRecordada(ventana);
+    let contexto = null;
+    let decision;
+    // La escena se pide antes que nada (crear el contexto WebGL y medir la página tardan): con las señales
+    // que no necesitan contexto (ahorro de datos, red 2G) ya se sabe si hace falta. El koi se pide cuando
+    // se sabe que hay una tarjeta gráfica que la sostenga (abajo, unos milisegundos después). Si la página
+    // ya los adelantó (registro.js, precargas), estas peticiones usan esas mismas descargas.
+    const movil = esMovil(ventana);
+    const rutaKoi = new URL('koi.glb', RECURSOS).href;
+    const rutaKoiMovil = new URL('koi-movil.glb', RECURSOS).href;
+    // Sin AbortController (navegadores viejos) se monta igual: la descarga propia del koi no se puede
+    // cancelar, pero las que adelantó la página sí (traen su propio `cancelar`).
+    const corte = typeof AbortController === 'function' ? new AbortController() : null;
+    let cortado = false;
+    const alCortar = [];
+    function cortar() {
+      if (cortado) return;
+      cortado = true;
+      if (corte) corte.abort();
+      for (const f of alCortar.splice(0)) f();
+    }
+    limpiezas.push(cortar);
+    let escenaBajada = null;
+    let datosKoi = null;
+    const sinContexto = nivelInicial({ ...leerSenales(ventana, null), gpu: undefined });
+    // Un nivel forzado con ?calidad= manda sobre las señales (es para pruebas).
+    if (forzada ? forzada !== 'fija' : !recordada && sinContexto.nivel !== 'fija') {
+      escenaBajada = precargar(new URL('escena.min.js', RECURSOS).href);
+    }
+    if (forzada === 'fija') decision = { nivel: 'fija', causa: 'forzada con ?calidad=fija' };
+    else if (recordada) decision = { nivel: 'fija', causa: `ya pasó en esta sesión: ${recordada}` };
+    else {
+      // Leer el tamaño de la ventana (arriba) obliga a acomodar la página si la fuente acaba de llegar;
+      // crear el contexto también tarda: se cede el hilo entre las dos para no juntarlas en una tarea.
+      await new Promise((listo) => ventana.setTimeout(listo, 0));
+      contexto = crearContexto(doc);
+      decision = nivelInicial(leerSenales(ventana, contexto ? contexto.gl : null));
+      if (forzada && contexto) decision = { nivel: forzada, causa: `forzada con ?calidad=${forzada}` };
+    }
+    const historial = [];
+    const textoHistorial = () => (historial.length
+      ? historial.map((c) => `${c.de} a ${c.a}: ${c.causa}`).join('; ')
+      : 'sin cambios');
+    // Sin GPU o con imagen fija: sin escena ni descargas. Con diagnóstico, la capa y el panel dicen por qué.
+    if (decision.nivel === 'fija') {
+      soltarContexto(contexto);
+      // Sin GPU que la sostenga: el koi no se pide y, si la página ya lo adelantó, esa descarga se corta;
+      // el módulo, si ya bajó, no se lee.
+      tomarPrecarga(rutaKoi);
+      tomarPrecarga(rutaKoiMovil);
+      cortar();
+      if (DIAG || forzada || recordada) {
+        const capa = crear('div', 'estanque-fondo sin-escena', doc.body);
+        capa.dataset.calidad = 'fija';
+        if (DIAG) {
+          const panel = crear('div', 'estanque-diag', doc.body);
+          panel.style.cssText = ESTILO_PANEL;
+          panel.textContent = `sin escena (imagen fija)\ncalidad fija (${forzada ? decision.causa : 'al arrancar: ' + decision.causa}) · gobernador apagado · historial ${textoHistorial()}`;
+        }
+      }
+      return soloLimpiar();
+    }
+    datosKoi = pedirKoi();
 
     // ---------- la capa de la escena ----------
     let fondo = null;
@@ -244,17 +432,28 @@ export default {
       escuchar(doc, 'visibilitychange', () => { if (escena) escena.pausar(doc.hidden); });
     } catch (e) {
       vivo = false;
+      soltarContexto(contexto);
       for (let i = limpiezas.length - 1; i >= 0; i--) limpiezas[i]();
       limpiezas.length = 0;
       throw e;
     }
+    // El contexto de prueba se suelta al desmontar si la escena no llegó a tomarlo.
+    limpiezas.push(() => { if (!escena) soltarContexto(contexto); });
 
-    const movil = esMovil(ventana);
-    const DIAG = new URLSearchParams(ventana.location.search).get('diag') === '1';
+    let nivel = decision.nivel;
+    fondo.dataset.calidad = nivel;
+    fondo.dataset.historial = textoHistorial();
+    // Cuando ya no hay escena (no cargó, se perdió o el equipo no la sostuvo) no se vuelve a pedir.
+    let rendida = false;
 
     function avisar(e) {
       // Si la escena no carga, la página se queda con el fondo pastel de la hoja.
-      if (vivo) fondo.classList.add('sin-escena');
+      rendida = true;
+      if (vivo) {
+        fondo.classList.add('sin-escena');
+        fondo.classList.remove('viva');
+      }
+      if (!escena) soltarContexto(contexto);
       console.warn('El estanque se queda sin escena 3D:', e && e.message ? e.message : e);
     }
     // Otros estilos traen su propia copia de three y la anotan en window.__THREE__; la escena trae la
@@ -279,13 +478,18 @@ export default {
     }
     // El módulo primero solo se descarga (modulepreload, sin ejecutarse). Así, si se cambia de estilo
     // mientras baja, nunca llega a correr y no deja su copia de three anotada junto a la de otro.
+    // Resuelve en true si llegó y en false si no (nunca se rechaza: puede quedar sin esperarse).
     function precargar(url) {
-      return new Promise((listo, fallo) => {
+      // Si el arranque de la página ya lo pidió (registro.js, precargar), vale esa descarga: llegue o
+      // falle, no se vuelve a pedir.
+      const previa = ventana.PrecargasEstilo && ventana.PrecargasEstilo[url];
+      if (previa && previa.listo) return previa.listo;
+      return new Promise((listo) => {
         const l = doc.createElement('link');
         l.rel = 'modulepreload';
         l.href = url;
-        l.onload = () => { l.remove(); listo(); };
-        l.onerror = () => { l.remove(); fallo(new Error('No se pudo descargar la escena')); };
+        l.onload = () => { l.remove(); listo(true); };
+        l.onerror = () => { l.remove(); listo(false); };
         doc.head.appendChild(l);
         limpiezas.push(() => l.remove());
       });
@@ -294,23 +498,45 @@ export default {
     // koi con texturas de 512 px (el lienzo va a densidad 1 y el koi mide unos 190 px); si ese archivo
     // no está, se pide una vez el de escritorio. Resuelve en null si no llega ninguno o si el estilo se
     // desmonta a media descarga (la descarga se cancela y no se vuelve a pedir).
-    const rutaKoi = new URL('koi.glb', RECURSOS).href;
-    const rutaKoiMovil = new URL('koi-movil.glb', RECURSOS).href;
     function pedirKoi() {
-      const corte = new AbortController();
-      limpiezas.push(() => corte.abort());
-      const pedir = (url) => fetch(url, { signal: corte.signal }).then((r) => (r.ok ? r.arrayBuffer() : null));
+      // Sin fetch, la escena lee el koi por su cuenta (rutaKoi).
+      const descargar = (url) => (typeof fetch === 'function'
+        ? fetch(url, corte ? { signal: corte.signal } : undefined)
+        : Promise.resolve(null));
+      const pedir = (url) => (tomarPrecarga(url) || descargar(url)).then((r) => {
+        if (!r) throw new Error('Sin red para el koi');
+        return r.ok ? r.arrayBuffer() : null;
+      });
       return (movil ? pedir(rutaKoiMovil).then((datos) => datos || (vivo ? pedir(rutaKoi) : null)) : pedir(rutaKoi))
         .then((datos) => (vivo ? datos : null), () => null);
     }
+    // El koi que el arranque de la página ya pidió (registro.js, precargar): se toma una sola vez (su
+    // respuesta solo se lee una vez) y, si el estilo se quita antes, esa descarga también se corta.
+    function tomarPrecarga(url) {
+      const hechas = ventana.PrecargasEstilo;
+      const previa = hechas && hechas[url];
+      if (!previa || !previa.respuesta) return null;
+      delete hechas[url];
+      if (cortado) previa.cancelar();
+      else alCortar.push(previa.cancelar);
+      return previa.respuesta;
+    }
     async function cargarEscena() {
-      // Primero el módulo y después el koi, sin repartirse la red: mientras baja el koi, la escena ya
-      // se evalúa, crea su contexto y compila el resto de la portada.
-      await precargar(new URL('escena.min.js', RECURSOS).href);
-      if (!vivo) return;
-      const datosKoi = pedirKoi();
+      // El módulo y el koi ya se pidieron al montar (arriba): aquí se espera el módulo.
+      if (!(await escenaBajada)) throw new Error('No se pudo descargar la escena');
+      if (!vivo || rendida) return;
+      // Leer y armar la escena ocupa el hilo varios cientos de milisegundos en un teléfono: se espera a
+      // que termine la entrada del panel y a que este se pinte entero, para que el texto de la portada
+      // salga antes que la escena. Si la escena llega después de la entrada, arranca al llegar.
+      await entradaLista;
+      await new Promise((listo) => ventana.requestAnimationFrame(() => ventana.setTimeout(listo, 0)));
+      if (!vivo || rendida) return;
       modulo = await importarEscena();
-      if (!vivo) return;
+      if (!vivo || rendida) return;
+      // Leer el módulo ya es una tarea larga en un teléfono: se cede el hilo antes de armar la escena
+      // (si no, las dos van en una sola tarea y el desplazamiento se detiene más).
+      await new Promise((listo) => ventana.setTimeout(listo, 0));
+      if (!vivo || rendida) return;
       // Con el módulo a mano ya se puede medir el tamaño del koi de la portada.
       medir();
       // Desde aquí hasta tener la escena pasan unas cuantas microtareas; si en medio se desmonta el
@@ -326,19 +552,37 @@ export default {
           // En una pantalla angosta el panel tapa casi toda el agua: el espejo no se nota y cuesta
           // dibujar la escena una vez más por cuadro.
           reflejo: ventana.innerWidth >= 768,
-          alListo: () => { if (vivo) fondo.classList.add('viva'); },
+          alListo: () => {
+            if (!vivo || rendida) return;
+            viva = true;
+            pausarTope();
+            fondo.classList.add('viva');
+          },
           alPerderse: soltarEscena,
           diagnostico: DIAG,
           // Solo con diagnóstico: capas que se apagan por nombre (?diag=1&sin=entorno,efectos).
-          sin: DIAG ? (new URLSearchParams(ventana.location.search).get('sin') || '').split(',').filter(Boolean) : undefined,
+          sin: DIAG ? (consulta.get('sin') || '').split(',').filter(Boolean) : undefined,
+          lienzo: contexto.lienzo,
+          calidad: nivel,
+          gobernar: !forzada,
+          alCambiarCalidad: anotarCambio,
+          alFijar: fijar,
         });
-        if (!vivo || perdida) {
+        if (!vivo || perdida || rendida) {
           await quitar();
           return;
         }
         escena = quitar;
         if (doc.hidden) escena.pausar(true);
-        if (DIAG) mostrarDiagnostico();
+        if (DIAG) {
+          // Gancho para probar los cambios de nivel a mano: fondo.cambiarCalidad('bajo').
+          fondo.cambiarCalidad = (n) => {
+            if (n === 'fija') fijar({ de: nivel, a: 'fija', causa: 'pedida por la página' });
+            else if (escena) escena.calidad(n);
+          };
+          mostrarDiagnostico();
+          simularCarga(Number(consulta.get('carga')));
+        }
       })().catch(avisar);
       await montando;
       montando = null;
@@ -346,12 +590,75 @@ export default {
     function arrancar() {
       if (vivo) cargarEscena().catch(avisar);
     }
+    function anotarCambio(cambio) {
+      historial.push(cambio);
+      nivel = cambio.a;
+      if (!vivo) return;
+      fondo.dataset.calidad = nivel;
+      fondo.dataset.historial = textoHistorial();
+    }
+    // El equipo no sostiene ni el nivel bajo: el lienzo se funde con el paisaje de la hoja, después se
+    // suelta la escena (y su contexto) y la sesión lo recuerda.
+    let fundido = null;
+    function fijar(cambio) {
+      if (!vivo || rendida) return;
+      rendida = true;
+      anotarCambio(cambio);
+      recordarFija(ventana, cambio.causa);
+      fondo.classList.remove('viva');
+      fundido = ventana.setTimeout(() => {
+        fundido = null;
+        if (!vivo) return;
+        fondo.classList.add('sin-escena');
+        const quitar = escena;
+        escena = null;
+        if (quitar) quitar().catch(avisar);
+      }, FUNDIDO);
+      limpiezas.push(() => { if (fundido !== null) ventana.clearTimeout(fundido); });
+    }
+    // Si tras 20 s con la pestaña a la vista la portada no está viva (red muy lenta, un modelo que no
+    // termina de llegar), se cancela lo que falte, se suelta lo que haya y queda el paisaje; no se vuelve a
+    // intentar. Con la pestaña oculta el reloj se detiene: abierta en segundo plano, el navegador no da
+    // cuadros y la escena espera a que se vea, sin gastar su plazo.
+    let viva = false;
+    let tope = null;
+    let restante = TOPE_VIVA;
+    let topeDesde = 0;
+    const ahora = () => ventana.performance.now();
+    const pestanaOculta = () => doc.visibilityState === 'hidden' || doc.hidden === true;
+    function rendirse() {
+      tope = null;
+      if (!vivo || viva || rendida) return;
+      rendida = true;
+      cortar();
+      fondo.classList.add('sin-escena');
+      const quitar = escena;
+      escena = null;
+      if (quitar) quitar().catch(avisar);
+      else soltarContexto(contexto);
+      console.warn('El estanque se queda sin escena 3D: no estuvo lista en 20 s');
+    }
+    function seguirTope() {
+      if (tope !== null || !vivo || viva || rendida) return;
+      topeDesde = ahora();
+      tope = ventana.setTimeout(rendirse, restante);
+    }
+    function pausarTope() {
+      if (tope === null) return;
+      ventana.clearTimeout(tope);
+      tope = null;
+      restante = Math.max(0, restante - (ahora() - topeDesde));
+    }
+    escuchar(doc, 'visibilitychange', () => (pestanaOculta() ? pausarTope() : seguirTope()));
+    limpiezas.push(pausarTope);
+    if (!pestanaOculta()) seguirTope();
     // El navegador tiró el contexto WebGL dos veces (o no lo devolvió): queda la imagen fija del
     // estanque y se suelta la escena, en lugar de un bucle de verse y irse a negro.
     let perdida = false;
     let perdidas = 0;
     function soltarEscena() {
       perdida = true;
+      rendida = true;
       if (!vivo) return;
       if (escena) perdidas = escena.diagnostico().perdidas;
       fondo.classList.add('sin-escena');
@@ -359,6 +666,23 @@ export default {
       const quitar = escena;
       escena = null;
       if (quitar) quitar().catch(avisar);
+    }
+    // Solo con diagnóstico (?diag=1&carga=<ms>): cada cuadro tarda además esos milisegundos de trabajo
+    // mientras la escena corre, como un equipo que no la sostiene; sirve para probar el paso a la imagen
+    // fija. Se detiene en cuanto se suelta la escena.
+    function simularCarga(ms) {
+      if (!(ms > 0)) return;
+      let cuadro = 0;
+      const ocupar = () => {
+        if (!vivo || !escena) return;
+        const fin = ventana.performance.now() + ms;
+        while (ventana.performance.now() < fin) {
+          // Espera ocupada: el hilo no hace otra cosa en este rato, como en un equipo lento.
+        }
+        cuadro = ventana.requestAnimationFrame(ocupar);
+      };
+      cuadro = ventana.requestAnimationFrame(ocupar);
+      limpiezas.push(() => ventana.cancelAnimationFrame(cuadro));
     }
     // Panel de diagnóstico (?diag=1): cuadros por segundo, triángulos y llamadas por cuadro, tamaño y
     // densidad del lienzo, pérdidas de contexto, la tarjeta gráfica y los tiempos de la carga de la
@@ -382,9 +706,11 @@ pasos: módulo ${s(t.modulo)} · bytes del koi ${s(t.koiDatos)} · contexto ${s(
     }
     function mostrarDiagnostico() {
       const panel = crear('div', 'estanque-diag', doc.body);
-      panel.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:60;max-width:calc(100% - 16px);'
-        + 'padding:6px 8px;border-radius:8px;background:rgba(20,10,28,.82);color:#fff;'
-        + 'font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:none';
+      panel.style.cssText = ESTILO_PANEL;
+      // El nivel de calidad, por qué se eligió y los cambios que hizo el gobernador.
+      const calidad = () => `
+calidad ${nivel} (${forzada ? decision.causa : `al arrancar: ${decision.nivel}, ${decision.causa}`})`
+        + ` · gobernador ${forzada ? 'apagado' : 'encendido'} · historial ${textoHistorial()}`;
       const pintar = () => {
         const d = escena ? escena.diagnostico() : null;
         panel.textContent = (d
@@ -392,20 +718,15 @@ pasos: módulo ${s(t.modulo)} · bytes del koi ${s(t.koiDatos)} · contexto ${s(
 `
             + `lienzo ${d.lienzo} (densidad ${d.densidad}, pantalla ${ventana.devicePixelRatio}) · pérdidas ${d.perdidas}
 ${d.tarjeta}`
-          : `sin escena (imagen fija) · pérdidas ${perdidas}`) + tiemposCarga();
+          : `sin escena (imagen fija) · pérdidas ${perdidas}`) + calidad() + tiemposCarga();
       };
       pintar();
       const reloj = ventana.setInterval(pintar, 500);
       limpiezas.push(() => ventana.clearInterval(reloj));
     }
-    // La escena se pide después de load, para no competir con el contenido. Dentro del propio
-    // evento load todavía cuenta como carga inicial, así que se deja pasar una tarea.
-    function trasLoad() {
-      const turno = ventana.setTimeout(arrancar, 0);
-      limpiezas.push(() => ventana.clearTimeout(turno));
-    }
-    if (doc.readyState === 'complete') arrancar();
-    else escuchar(ventana, 'load', trasLoad, { once: true });
+    // La escena se pide en cuanto se monta el estilo: el paisaje de la hoja ya está pedido (va en la
+    // hoja, que bloquea el pintado) y la escena baja al mismo tiempo que el resto de la página.
+    arrancar();
 
     return async function desmontar() {
       vivo = false;
