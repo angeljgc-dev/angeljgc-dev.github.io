@@ -1,5 +1,12 @@
 # Cambios
 
+## 1.4.1 · noviembre de 2026
+
+- Proyectos: como sitios web quedan Ultravioleta, Remolino, Gloss Club y Doce Rounds. Salen Surco y la
+  lista de más sitios (Laca, Fermento, Volcán, Navaja, Halley y Madrigal); en su lugar queda el enlace a
+  todo el código en GitHub.
+- Collage: las fichas y la hoja de contactos del muro usan las capturas de esos cuatro sitios y de Mi Kinder.
+
 ## 1.4.0 · noviembre de 2026
 
 - Estanque: la portada con el koi llega antes, sobre todo en teléfono. La página pide la escena y el koi en

@@ -167,40 +167,6 @@
       ]
     },
     {
-      "id": "surco",
-      "tipo": "Sitio · marca ficticia",
-      "titulo": "Surco",
-      "descripcion": "Landing de una disquera ficticia con una tornamesa 3D modelada en código; el disco suena con audio sintetizado en el navegador, sin archivos de sonido.",
-      "rol": "La diseñé, la construí y la publiqué.",
-      "stack": [
-        "React 19",
-        "React Compiler",
-        "React Three Fiber",
-        "CSG",
-        "Motion",
-        "Web Audio",
-        "Tailwind 4",
-        "Vite"
-      ],
-      "medio": {
-        "tipo": "imagen",
-        "src": "img/proyectos/surco",
-        "ancho": 960,
-        "alto": 600,
-        "alt": "Portada de Surco con la tornamesa 3D"
-      },
-      "enlaces": [
-        {
-          "texto": "Ver sitio",
-          "url": "https://angeljgc-dev.github.io/surco-disquera/"
-        },
-        {
-          "texto": "Código",
-          "url": "https://github.com/angeljgc-dev/surco-disquera"
-        }
-      ]
-    },
-    {
       "id": "ultravioleta",
       "tipo": "Sitio · marca ficticia",
       "titulo": "Ultravioleta",
@@ -385,32 +351,7 @@
     }
   ],
   "masSitios": {
-    "texto": "Más sitios, con marcas ficticias:",
-    "sitios": [
-      {
-        "nombre": "Laca",
-        "url": "https://angeljgc-dev.github.io/laca-estudio-unas/"
-      },
-      {
-        "nombre": "Fermento",
-        "url": "https://angeljgc-dev.github.io/fermento-pizzeria/"
-      },
-      {
-        "nombre": "Volcán",
-        "url": "https://angeljgc-dev.github.io/volcan-tostaduria/"
-      },
-      {
-        "nombre": "Navaja",
-        "url": "https://angeljgc-dev.github.io/navaja-barberia/"
-      },
-      {
-        "nombre": "Halley",
-        "url": "https://angeljgc-dev.github.io/halley-planetario/"
-      },
-      {
-        "nombre": "Madrigal",
-        "url": "https://angeljgc-dev.github.io/madrigal-floreria/"
-      }
-    ]
+    "texto": "El resto de mis proyectos está en GitHub.",
+    "sitios": []
   }
 }
